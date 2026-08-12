@@ -1,0 +1,60 @@
+AllCops:
+  TargetRubyVersion: 3.1
+  NewCops: enable
+  Exclude:
+    - "vendor/**/*"
+    - "tmp/**/*"
+    - "coverage/**/*"
+
+Layout/LineLength:
+  Max: 120
+
+Style/Documentation:
+  Enabled: false
+
+Style/FrozenStringLiteralComment:
+  Enabled: false
+
+Metrics/MethodLength:
+  Max: 30
+  Exclude:
+    - spec/**/*
+    - lib/mdai/cli.rb # the OptionParser flag table is one long declarative method
+
+Metrics/AbcSize:
+  Max: 30
+  Exclude:
+    - lib/mdai/cli.rb
+
+Metrics/ClassLength:
+  Max: 250
+  Exclude:
+    - lib/mdai/pipeline.rb # the orchestrator deliberately hosts all 7 stage methods
+
+Metrics/CyclomaticComplexity:
+  Max: 12
+
+Metrics/PerceivedComplexity:
+  Max: 12
+
+Metrics/BlockLength:
+  Exclude:
+    - spec/**/*
+    - "*.gemspec"
+    - lib/mdai/cli.rb
+
+Style/FormatStringToken:
+  EnforcedStyle: unannotated
+
+Metrics/ParameterLists:
+  Max: 6
+  CountKeywordArgs: false
+
+Style/StringLiterals:
+  EnforcedStyle: single_quotes
+
+Layout/TrailingEmptyLines:
+  EnforcedStyle: final_newline
+
+Gemspec/DevelopmentDependencies:
+  Enabled: false

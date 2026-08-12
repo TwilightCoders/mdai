@@ -1,0 +1,22 @@
+/.bundle/
+/coverage/
+/doc/
+/pkg/
+/spec/reports/
+/tmp/
+*.gem
+Gemfile.lock
+.byebug_history
+.DS_Store
+
+# Editor workspace files (not tracked in sibling gems either)
+*.code-workspace
+
+# mdai writes its document to ./<slug>.md by default, and transcriptor
+# writes its scratch projects/ relative to CWD - keep generated output
+# from landing in the repo.
+/projects/
+/.cache/
+/*.md
+!/README.md
+!/CHANGELOG.md
