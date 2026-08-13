@@ -76,28 +76,42 @@ module Mdai
       def peaks(count:, min_separation_s: nil)
         return [] if empty? || count <= 0
 
-        separation = min_separation_s || default_separation(count)
-        selected = []
-        ranked_maxima.each do |sample|
-          break if selected.size >= count
-          next if selected.any? { |chosen| (chosen.t - sample.t).abs < separation }
+        ranked = ranked_maxima
+        return [] if ranked.empty?
 
-          selected << sample
+        separation = min_separation_s || default_separation(count)
+        selected = suppress(ranked, count, separation)
+
+        # Relax rather than starve: a separation derived from the whole
+        # timeline suppresses genuine clustered events, and silently
+        # returning 1 peak when 5 were asked for is worse than a tighter
+        # spread. Only auto-derived separations relax; an explicit one is
+        # a caller's instruction.
+        if min_separation_s.nil?
+          floor = sample_interval
+          while selected.size < count && selected.size < ranked.size && separation > floor
+            separation /= 2.0
+            selected = suppress(ranked, count, separation)
+          end
         end
+
         selected.sort_by(&:t)
       end
 
       # Nearest visually SETTLED moment to t: the lowest-delta sample in a
       # window around it. A transcript cue at 4:57 should not grab a
       # motion-blurred frame mid-transition.
-      def settled_near(time, window_s: 3.0)
+      # The window is biased FORWARD: the visual a speaker refers to appears
+      # at or after the cue, never before it, so snapping backwards is the
+      # one direction that cannot capture the thing being pointed at.
+      def settled_near(time, window_s: 3.0, back_s: 0.5)
         return time if empty?
 
-        nearby = samples.select { |s| (s.t - time).abs <= window_s }
+        nearby = samples.select { |s| s.t.between?(time - back_s, time + window_s) }
+        nearby = samples.select { |s| (s.t - time).abs <= window_s } if nearby.empty?
         return time if nearby.empty?
 
-        # Prefer settled, and among equally settled prefer closest in time.
-        nearby.min_by { |s| [s.score, (s.t - time).abs] }.t
+        quietest(nearby).min_by { |s| (s.t - time).abs }.t
       end
 
       def score_at(time)
@@ -114,6 +128,34 @@ module Mdai
 
       private
 
+      # Scores on a static screencast are near-identical noise, so exact
+      # ties are rare and a strict argmin over score is effectively random.
+      # Treat near-equal as equal so the caller can decide on proximity.
+      def quietest(window)
+        scores = window.map(&:score)
+        floor = scores.min
+        epsilon = [(scores.max - floor) * 0.25, 0.05].max
+        window.select { |s| s.score <= floor + epsilon }
+      end
+
+      def suppress(ranked, count, separation)
+        selected = []
+        ranked.each do |sample|
+          break if selected.size >= count
+          next if selected.any? { |chosen| (chosen.t - sample.t).abs < separation }
+
+          selected << sample
+        end
+        selected
+      end
+
+      def sample_interval
+        return 1.0 if samples.size < 2
+
+        diffs = samples.each_cons(2).map { |a, b| b.t - a.t }.reject(&:zero?)
+        diffs.empty? ? 1.0 : diffs.min
+      end
+
       def default_separation(count)
         return 0.0 unless duration_s.positive?
 
@@ -125,17 +167,37 @@ module Mdai
         maxima.sort_by { |sample| -prominence(sample) }
       end
 
+      # Walks runs of equal score so a PLATEAU counts as one peak (its
+      # midpoint), and treats the array ends as open so a cut on the first
+      # or last sample is reachable. A strict-descent test missed all of
+      # these: flat, monotonic and staircase curves yielded no peaks at
+      # all, which is exactly the shape unedited screencasts produce.
       def maxima
-        return samples if samples.size < 3
+        return samples.dup if samples.size < 3
 
-        samples.each_with_index.filter_map do |sample, index|
-          prev_s = samples[index - 1] if index.positive?
-          next_s = samples[index + 1]
-          next unless prev_s && next_s
-          next unless sample.score >= prev_s.score && sample.score > next_s.score
-
-          sample
+        found = []
+        index = 0
+        while index < samples.size
+          run_end = run_end_at(index)
+          found << samples[(index + run_end) / 2] if peak_run?(index, run_end)
+          index = run_end + 1
         end
+        found
+      end
+
+      def run_end_at(index)
+        run_end = index
+        run_end += 1 while run_end + 1 < samples.size && samples[run_end + 1].score == samples[index].score
+        run_end
+      end
+
+      # Ends of the array are treated as open so a cut on the first or last
+      # sample is reachable.
+      def peak_run?(index, run_end)
+        score = samples[index].score
+        before = index.positive? ? samples[index - 1].score : -Float::INFINITY
+        after = run_end + 1 < samples.size ? samples[run_end + 1].score : -Float::INFINITY
+        score >= before && score >= after
       end
 
       # Height above the local baseline (median of a surrounding window),

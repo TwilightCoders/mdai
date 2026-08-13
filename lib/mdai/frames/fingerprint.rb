@@ -45,23 +45,41 @@ module Mdai
         (first ^ second).to_s(2).count('1')
       end
 
-      # Keep the first frame of each visually distinct group, preserving
-      # order. Frames whose hash cannot be computed are always kept - we
-      # never drop a frame just because fingerprinting failed.
+      # Keep ONE frame per visually distinct group - the most valuable one,
+      # not merely the earliest. Keeping by time order dropped exactly the
+      # transcript-nominated frames whenever a coverage frame happened to
+      # come first, discarding the reason the frame was chosen at all.
+      # Frames whose hash cannot be computed are always kept: never drop a
+      # frame just because fingerprinting failed.
       def dedupe(frames, threshold: DEFAULT_THRESHOLD)
-        kept = []
-        hashes = []
+        groups = []
         frames.each do |frame|
           hash = dhash(frame.path)
-          if hash && hashes.any? { |seen| hamming(seen, hash) <= threshold }
-            UI.debug("dropping near-duplicate frame at #{frame.seconds}s")
-            next
+          group = hash && groups.find { |g| g[:hash] && hamming(g[:hash], hash) <= threshold }
+          if group
+            group[:members] << frame
+          else
+            groups << { hash: hash, members: [frame] }
           end
-
-          hashes << hash if hash
-          kept << frame
         end
-        kept
+
+        groups.map { |group| best_of(group[:members]) }.sort_by(&:seconds)
+      end
+
+      # Transcript cues outrank visual peaks, which outrank bare coverage;
+      # ties break to the earliest frame.
+      def best_of(members)
+        return members.first if members.size == 1
+
+        members.each_with_index.min_by { |frame, index| [-provenance_rank(frame), index] }.first
+      end
+
+      def provenance_rank(frame)
+        provenance = frame.provenance.to_s
+        rank = 0
+        rank += 2 if provenance.include?('cue:')
+        rank += 1 if provenance.include?('visual change')
+        rank
       end
     end
   end

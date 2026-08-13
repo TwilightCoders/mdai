@@ -43,6 +43,18 @@ RSpec.describe Mdai::Frames::Fingerprint do
       expect(kept.map(&:seconds)).to eq([1, 3])
     end
 
+    it 'keeps the transcript-nominated frame over a look-alike coverage frame' do
+      # Measured before: dedup kept whichever frame came first in time, so
+      # a coverage frame could evict the cue that justified the extraction.
+      coverage = Mdai::Frames::Frame.new(path: '/f/1.jpg', seconds: 1, provenance: 'coverage')
+      cue = Mdai::Frames::Frame.new(path: '/f/2.jpg', seconds: 2,
+                                    provenance: 'cue: as you can see here; visual change 1.30')
+      allow(described_class).to receive(:dhash).and_return(0b0000, 0b0001)
+
+      kept = described_class.dedupe([coverage, cue])
+      expect(kept.map(&:seconds)).to eq([2])
+    end
+
     it 'keeps frames whose fingerprint could not be computed' do
       frames = [frame(1), frame(2)]
       allow(described_class).to receive(:dhash).and_return(nil, nil)

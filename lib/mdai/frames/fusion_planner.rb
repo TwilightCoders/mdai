@@ -59,12 +59,37 @@ module Mdai
         return [] if nominations.nil? || nominations.empty?
 
         share = curve ? (budget * TRANSCRIPT_SHARE).ceil : budget
-        nominations.first(share).map do |nomination|
+        spread_select(nominations, share).map do |nomination|
           seconds = nomination[:seconds].to_f
           settled = curve ? curve.settled_near(seconds) : seconds
           Candidate.new(seconds: settled, sources: [:transcript],
                         reason: nomination[:reason], delta_score: curve&.score_at(settled))
         end
+      end
+
+      # Nominations arrive sorted by time, so taking the first N would mean
+      # taking the EARLIEST N - on a 10-minute video with 40 cues that
+      # sourced every retained cue from the first 90 seconds. Bucket the
+      # timeline instead so the kept cues span it.
+      def spread_select(nominations, count)
+        return [] if count <= 0
+        return nominations if nominations.size <= count
+
+        span = timeline_span(nominations)
+        bins = Array.new(count) { [] }
+        nominations.each do |nomination|
+          position = ((nomination[:seconds].to_f / span) * count).floor
+          bins[position.clamp(0, count - 1)] << nomination
+        end
+
+        picked = bins.filter_map(&:first)
+        picked + (nominations - picked).first(count - picked.size)
+      end
+
+      def timeline_span(nominations)
+        return duration_s if duration_s.positive?
+
+        (nominations.map { |n| n[:seconds].to_f }.max || 0.0) + 1.0
       end
 
       # Visual peaks fill whatever the transcript did not claim.
@@ -82,30 +107,38 @@ module Mdai
 
       # Same moment nominated by both passes becomes one frame carrying
       # both provenances - and sorts first when the budget is tight.
+      # Distance is measured from the group's ANCHOR (its first member), not
+      # from the running merged timestamp - otherwise each merge shifts the
+      # comparison point forward and the effective radius doubles.
       def merge_nearby(candidates)
+        anchors = []
         candidates.sort_by(&:seconds).each_with_object([]) do |candidate, result|
-          previous = result.last
-          if previous && (candidate.seconds - previous.seconds).abs <= MERGE_TOLERANCE_S
-            # A transcript timestamp was deliberately snapped to a settled
-            # frame, so it wins over a raw peak time (which sits ON the
-            # transition we want to avoid photographing).
-            if candidate.sources.include?(:transcript) && !previous.sources.include?(:transcript)
-              previous.seconds = candidate.seconds
-            end
-            previous.sources = (previous.sources + candidate.sources).uniq
-            previous.reason ||= candidate.reason
-            previous.delta_score = [previous.delta_score || 0.0, candidate.delta_score || 0.0].max
+          if result.last && (candidate.seconds - anchors.last).abs <= MERGE_TOLERANCE_S
+            absorb(result.last, candidate)
           else
             result << candidate
+            anchors << candidate.seconds
           end
         end
+      end
+
+      def absorb(target, candidate)
+        # A transcript timestamp was deliberately snapped to a settled
+        # frame, so it wins over a raw peak time (which sits ON the
+        # transition we want to avoid photographing).
+        if candidate.sources.include?(:transcript) && !target.sources.include?(:transcript)
+          target.seconds = candidate.seconds
+        end
+        target.sources = (target.sources + candidate.sources).uniq
+        target.reason ||= candidate.reason
+        target.delta_score = [target.delta_score || 0.0, candidate.delta_score || 0.0].max
       end
 
       # No stretch of the video should be entirely unseen, however quiet.
       def fill_coverage(candidates, curve)
         return candidates unless duration_s.positive? && budget.positive?
 
-        max_gap = (duration_s / budget) * COVERAGE_GAP_FACTOR
+        max_gap = coverage_gap
         filled = candidates.dup
         previous_t = 0.0
         (candidates.map(&:seconds) + [duration_s]).each do |boundary|
@@ -120,15 +153,39 @@ module Mdai
         merge_nearby(filled)
       end
 
-      # Over budget: keep the best-supported moments. Frames nominated by
-      # BOTH signals rank first, then transcript cues, then visual peaks,
-      # then bare coverage.
+      # Over budget, removal is REGION-AWARE rather than globally ranked.
+      #
+      # A global rank sort always deleted precisely the coverage frames
+      # (they rank lowest by construction), and since transcript+delta
+      # already sum to the budget, coverage was guaranteed to overflow and
+      # then be guaranteed to die - a measured budget of 12 over 600s left
+      # the last 540 seconds with no frame at all. So: only remove a
+      # candidate whose removal does not open a gap wider than the
+      # coverage promise, preferring the weakest in the densest stretch.
+      # Budget stays a hard ceiling; when nothing can be removed safely we
+      # fall back to the weakest overall.
       def trim(candidates)
-        return candidates.sort_by(&:seconds) if candidates.size <= budget
+        remaining = candidates.sort_by(&:seconds)
+        return remaining if remaining.size <= budget
 
-        candidates.sort_by { |c| [-rank(c), -(c.delta_score || 0.0)] }
-                  .first(budget)
-                  .sort_by(&:seconds)
+        max_gap = coverage_gap
+        remaining.delete(victim(remaining, max_gap)) while remaining.size > budget
+        remaining
+      end
+
+      def victim(sorted, max_gap)
+        safe = sorted.select.with_index do |_candidate, index|
+          before = index.zero? ? 0.0 : sorted[index - 1].seconds
+          after = index == sorted.size - 1 ? duration_s : sorted[index + 1].seconds
+          (after - before) <= max_gap
+        end
+        (safe.empty? ? sorted : safe).min_by { |c| [rank(c), c.delta_score || 0.0] }
+      end
+
+      def coverage_gap
+        return Float::INFINITY unless duration_s.positive? && budget.positive?
+
+        (duration_s / budget) * COVERAGE_GAP_FACTOR
       end
 
       def rank(candidate)

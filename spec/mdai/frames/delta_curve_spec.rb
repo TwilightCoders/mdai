@@ -78,6 +78,53 @@ RSpec.describe Mdai::Frames::DeltaCurve do
     end
   end
 
+  # Each of these reproduces a measured failure of the first implementation.
+  describe 'regressions' do
+    it 'finds peaks in flat, monotonic and staircase curves' do
+      flat = curve((0..100).map { |i| [i.to_f, 0.5] })
+      rising = curve((0..100).map { |i| [i.to_f, i * 0.1] })
+      falling = curve((0..100).map { |i| [i.to_f, (100 - i) * 0.1] })
+      # The shape a screencast makes cutting to a busier scene and staying there.
+      staircase = curve((0..100).map { |i| [i.to_f, i < 50 ? 0.1 : 3.0] })
+
+      [flat, rising, falling, staircase].each do |subject|
+        expect(subject.peaks(count: 5)).not_to be_empty
+      end
+    end
+
+    it 'reaches a cut on the very first or very last sample' do
+      edges = curve([[0.0, 27.0]] + (1..48).map { |i| [i.to_f, 0.1] } + [[49.0, 27.0]])
+      found = edges.peaks(count: 2).map(&:t)
+      expect(found).to include(0.0, 49.0)
+    end
+
+    it 'fills the requested budget instead of starving on clustered events' do
+      # Measured before: six events at 10..60s on a 600s timeline returned
+      # ONE peak when five were requested.
+      samples = (0..600).map { |i| [i.to_f, 0.05] }
+      [10, 20, 30, 40, 50, 60].each { |t| samples[t] = [t.to_f, 5.0] }
+      subject = curve(samples)
+
+      expect(subject.peaks(count: 5).size).to eq(5)
+      expect(subject.peaks(count: 6).map(&:t)).to include(10.0, 60.0)
+    end
+
+    it 'grows monotonically with the budget' do
+      samples = (0..600).map { |i| [i.to_f, 0.05] }
+      [10, 20, 30, 40, 50, 60].each { |t| samples[t] = [t.to_f, 5.0] }
+      subject = curve(samples)
+
+      expect(subject.peaks(count: 8).size).to be >= subject.peaks(count: 6).size
+    end
+
+    it 'never snaps a cue backwards past the moment it refers to' do
+      # A settled sample BEFORE the cue must not win: the visual being
+      # pointed at has not appeared yet.
+      subject = curve([[20.0, 0.0], [23.0, 0.02], [24.0, 0.03]])
+      expect(subject.settled_near(23.0)).to be >= 23.0
+    end
+  end
+
   describe '#settled_near' do
     it 'snaps to the calmest frame in the window' do
       # A transcript cue lands mid-transition at 10.0; 11.0 is settled.

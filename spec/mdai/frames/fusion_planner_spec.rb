@@ -74,6 +74,45 @@ RSpec.describe Mdai::Frames::FusionPlanner do
     expect(survivor.sources).to include(:transcript, :delta)
   end
 
+  # Each of these reproduces a measured failure of the first implementation.
+  describe 'regressions' do
+    it 'keeps coverage when the budget is fully claimed by the other signals' do
+      # Measured before: budget 12 over 600s with 12 cues in the opening
+      # minute returned frames only from 5s..60s, leaving the last 540
+      # seconds with no frame at all.
+      cues = (1..12).map { |i| { seconds: i * 5.0, reason: "cue #{i}" } }
+      quiet = Mdai::Frames::DeltaCurve.new(
+        (0..120).map { |i| Mdai::Frames::DeltaCurve::Sample.new(t: i * 5.0, score: 0.05) }
+      )
+      plan = described_class.new(budget: 12, duration_s: 600.0).plan(delta_curve: quiet, nominations: cues)
+
+      expect(plan.size).to be <= 12
+      expect(plan.last.seconds).to be > 400.0
+      gaps = ([0.0] + plan.map(&:seconds) + [600.0]).each_cons(2).map { |a, b| b - a }
+      expect(gaps.max).to be <= 150.0 # 3x average spacing at budget 12
+    end
+
+    it 'keeps transcript cues from across the timeline, not just the earliest' do
+      # Measured before: 40 cues over 600s kept only 13.5s..89s.
+      cues = (1..40).map { |i| { seconds: i * 15.0, reason: "cue #{i}" } }
+      plan = described_class.new(budget: 12, duration_s: 600.0)
+                            .plan(delta_curve: delta, nominations: cues)
+      kept = plan.select { |c| c.sources.include?(:transcript) }.map(&:seconds)
+
+      expect(kept).not_to be_empty
+      expect(kept.max).to be > 300.0
+    end
+
+    it 'merges within the stated tolerance, not twice it' do
+      # Chained candidates 1.9s apart must not all collapse into one.
+      curveless = described_class.new(budget: 10, duration_s: 100.0)
+      cues = [0.0, 1.9, 3.8, 5.7].map { |t| { seconds: t, reason: "at #{t}" } }
+      plan = curveless.plan(delta_curve: nil, nominations: cues)
+
+      expect(plan.size).to be > 1
+    end
+  end
+
   describe 'degradation' do
     it 'plans from visual deltas alone when there is no transcript' do
       plan = planner.plan(delta_curve: delta, nominations: [])
