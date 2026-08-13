@@ -12,14 +12,18 @@ RSpec.describe Mdai::Agents::ClaudeCli do
     it 'builds the headless invocation' do
       expect(agent.argv).to eq(
         ['claude', '-p', '--output-format', 'text', '--allowedTools', 'Read',
-         '--model', 'opus', '--add-dir', '/ws']
+         '--no-session-persistence', '--model', 'opus', '--add-dir', '/ws']
       )
     end
 
     it 'omits optional flags when unset' do
       expect(described_class.new.argv).to eq(
-        ['claude', '-p', '--output-format', 'text', '--allowedTools', 'Read']
+        ['claude', '-p', '--output-format', 'text', '--allowedTools', 'Read', '--no-session-persistence']
       )
+    end
+
+    it 'disables session persistence so concurrent calls cannot collide' do
+      expect(agent.argv).to include('--no-session-persistence')
     end
   end
 
@@ -39,7 +43,7 @@ RSpec.describe Mdai::Agents::ClaudeCli do
     it 'sends the prompt over stdin and returns stdout' do
       expect(agent).to receive(:run_with_timeout)
         .with(['claude', '-p', '--output-format', 'text', '--allowedTools', 'Read',
-               '--model', 'opus', '--add-dir', '/ws'],
+               '--no-session-persistence', '--model', 'opus', '--add-dir', '/ws'],
               %r{Describe\..*/f/a\.jpg}m)
         .and_return(["  the description  \n", '', success])
 
@@ -51,6 +55,18 @@ RSpec.describe Mdai::Agents::ClaudeCli do
       allow(agent).to receive(:run_with_timeout).and_return(['', 'auth expired', failure])
       expect { agent.complete(prompt: 'x') }
         .to raise_error(Mdai::AgentError, /exit 1.*auth expired/m)
+    end
+
+    it 'falls back to stdout when the CLI reports failure there' do
+      allow(agent).to receive(:run_with_timeout).and_return(['rate limit reached', '', failure])
+      expect { agent.complete(prompt: 'x') }
+        .to raise_error(Mdai::AgentError, /rate limit reached/)
+    end
+
+    it 'says so explicitly when the CLI fails silently' do
+      allow(agent).to receive(:run_with_timeout).and_return(['', '', failure])
+      expect { agent.complete(prompt: 'x') }
+        .to raise_error(Mdai::AgentError, /no output on stdout or stderr/)
     end
 
     it 'raises AgentError on an empty response' do

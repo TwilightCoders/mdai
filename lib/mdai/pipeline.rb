@@ -311,21 +311,33 @@ module Mdai
     def describe_parallel(chunks)
       UI.info("Describing #{chunks.size} chunks, #{concurrency} at a time (no carry-forward)")
       results = Array.new(chunks.size)
+      errors = Queue.new
       queue = Queue.new
       chunks.each_with_index { |chunk, index| queue << [chunk, index] }
 
       Array.new([concurrency, chunks.size].min) do
         Thread.new do
+          # join surfaces failures below; without this each worker also
+          # dumps a raw backtrace to stderr.
+          Thread.current.report_on_exception = false
           loop do
             chunk, index = begin
               queue.pop(true)
             rescue ThreadError
               break
             end
-            results[index] = describe_chunk(chunk, chunks.size, [])
+            begin
+              results[index] = describe_chunk(chunk, chunks.size, [])
+            rescue Error => e
+              # Let siblings finish so their summaries reach the cache -
+              # a re-run then resumes instead of redoing everything.
+              errors << e
+            end
           end
         end
       end.each(&:join)
+
+      raise errors.pop unless errors.empty?
 
       results
     end

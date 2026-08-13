@@ -27,17 +27,28 @@ module Mdai
       def complete(prompt:, images: [])
         Dependencies.check!(command)
         stdout, stderr, status = run_with_timeout(argv, full_prompt(prompt, images))
-        raise AgentError, "claude CLI failed (exit #{status.exitstatus}): #{stderr.strip}" unless status.success?
+        raise AgentError, failure_message(status, stdout, stderr) unless status.success?
         raise AgentError, 'claude CLI returned an empty response' if stdout.strip.empty?
 
         stdout.strip
       end
 
       def argv
-        argv = [command, '-p', '--output-format', 'text', '--allowedTools', 'Read']
+        # --no-session-persistence: these are one-shot calls, and without it
+        # concurrent invocations collide writing shared session state.
+        argv = [command, '-p', '--output-format', 'text',
+                '--allowedTools', 'Read', '--no-session-persistence']
         argv += ['--model', model] if model
         argv += ['--add-dir', workspace_dir] if workspace_dir
         argv
+      end
+
+      # The CLI does not always use stderr - reporting only stderr turned a
+      # real error into a blank message.
+      def failure_message(status, stdout, stderr)
+        detail = [stderr.to_s.strip, stdout.to_s.strip].reject(&:empty?).first
+        detail = '(no output on stdout or stderr)' if detail.nil? || detail.empty?
+        "claude CLI failed (exit #{status.exitstatus}): #{detail}"
       end
 
       def full_prompt(prompt, images)
