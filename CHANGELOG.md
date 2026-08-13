@@ -11,8 +11,12 @@ All notable changes to this project will be documented in this file.
 - Pluggable vision agents: claude CLI (default) and Anthropic Messages API.
 - Idempotent cached pipeline with scene-change frame extraction and map/reduce summarization.
 - Stage-config cache invalidation: changing content-affecting flags re-runs exactly the affected stages.
-- Two-pass transcript-guided frame selection (`--frame-strategy transcript`): an agent reads the
-  transcript and nominates the timestamps worth seeing; ffmpeg seeks exactly those.
+- Fused frame planning (default): a whole-video visual delta curve is combined with transcript
+  salience cues — snapped to settled frames, budgeted by information density, perceptually
+  deduped, and coverage-guaranteed. Every frame carries its selection provenance into the
+  prompts and the final document.
+- `--concurrency N` to describe chunks in parallel.
+- Transcript-only (`--frame-strategy transcript`) and legacy scene-detect (`scene`) strategies.
 - Debug tooling: `mdai inspect` (workspace status + chunk plan), `--prepare-only` (everything up to
   the agent calls, with exact prompts dumped for review), per-call prompt persistence, and
   heartbeat progress during long agent calls.

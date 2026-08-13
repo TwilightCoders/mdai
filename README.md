@@ -88,8 +88,10 @@ adapters, so adding OpenAI/ollama later is a one-file change.
 | `--model NAME` | adapter default | passed through to the agent |
 | `--transcript MODE` | `auto` | `auto`, `embedded`, `ytdlp`, `whisper` |
 | `--frames-only` | off | skip transcript entirely |
-| `--frame-strategy MODE` | `auto` | `auto` (scene-detect/interval) or `transcript` (two-pass) |
-| `--scene-threshold T` | `0.4` | ffmpeg scene-change sensitivity |
+| `--frame-strategy MODE` | `auto` | `auto`/`fusion`, `transcript`, or `scene` |
+| `--concurrency N` | `1` | describe N chunks at a time (drops carry-forward) |
+| `--keep-duplicates` | off | skip perceptual dedup of near-identical frames |
+| `--scene-threshold T` | `0.4` | ffmpeg scene-change sensitivity (`scene` strategy) |
 | `--interval N` | off | force one frame every N seconds instead of scene-detect |
 | `--max-frames N` | `150` | hard cap (uniform downsample beyond it) |
 | `--chunk-frames N` | `20` | max frames per agent call (lower = faster, cheaper calls) |
@@ -143,6 +145,8 @@ meta.json            duration/title/video path
 video.*              the downloaded video (URL sources)
 transcript.json      normalized transcript + which source produced it
 frames/              every extracted jpeg + index.json (timestamps)
+frames/delta_curve.json  the whole-video visual change curve
+frame_plan.json      which moments were chosen, and why
 chunks.json          the chunk plan (windows, frame/segment counts)
 prompts/             the EXACT prompt sent to the agent, per call
 summaries/           the agent's per-chunk descriptions
@@ -162,25 +166,72 @@ mdai inspect movie.mp4
 mdai movie.mp4 --prepare-only
 ```
 
-### Two-pass frame selection (`--frame-strategy transcript`)
+### How frames get chosen
 
-For narrated content, the best frames are where the speaker *points at
-something* — "as you can see here", "this chart shows". With
-`--frame-strategy transcript`, a cheap text-only agent pass reads the
-transcript and nominates timestamps (saved to `frame_plan.json` with its
-reasoning), then ffmpeg seeks exactly those moments for the vision pass.
-Falls back to `auto` when there's no transcript or the plan comes up empty.
+Two signals answer different questions, and mdai fuses them by default
+(`--frame-strategy auto`):
 
-```bash
-mdai talk.mp4 --frame-strategy transcript --chunk-frames 8
-```
+- **Visual delta** — *"the picture changed."* Catches events with no verbal
+  cue: a diagram appears, a UI transition, a cut to new footage. Cheap, no
+  LLM, covers the whole timeline.
+- **Transcript salience** — *"this moment matters."* Catches importance with
+  no visual cue: "as you can see here", topic transitions, demos. One
+  text-only agent call.
+
+Neither alone is enough. A talking head has near-zero visual delta but may
+carry the key claim; a silent screencast has no transcript signal but
+constant visual change. Fusion does four things with them:
+
+1. **Snap to stable** — a cue at 4:57 lands on a settled frame, not a
+   motion-blurred transition.
+2. **Merge and rank** — moments both signals nominate rank first when the
+   budget is tight.
+3. **Budget by density** — `--max-frames` is distributed toward the
+   information-dense stretches.
+4. **Guarantee coverage** — no stretch of the video goes entirely unseen.
+
+Near-identical frames are then dropped perceptually, so a 40-minute talking
+head can't burn the whole budget on one face.
+
+Every choice is recorded in `frame_plan.json` with its reasoning, and each
+frame's provenance travels into the prompts — so the reading agent knows
+*why* it's looking at a given frame.
+
+Other strategies: `--frame-strategy transcript` (cues only, no delta scan)
+and `scene` (the legacy scene-detect/interval path).
+
+#### Why not just scene detection?
+
+Because absolute thresholds are the wrong instrument for unedited content.
+Measured on a real 5-minute screencast:
+
+| | result |
+|---|---|
+| `scene` detect at every threshold 0.4 → 0.05 | **0 frames** → blind 3-second sampling, 101 frames |
+| fused delta curve, budget 12 | **12 frames**, including the title cut and the key mid-video state change |
+
+The signal was always there — a 100× dynamic range with clear local peaks —
+it just never approached cut-shaped magnitudes. Scanning at 2fps also makes
+*gradual* transitions visible: a fade is invisible frame-to-frame but obvious
+across half-second samples.
+
+### Speed
+
+The map phase is embarrassingly parallel. `--concurrency N` describes N chunks
+at a time, trading the carry-forward chain (each chunk seeing a summary of
+what came before) for wall-clock. The synthesis pass still sees every chunk,
+so the loss is bounded to cross-chunk callbacks.
+
+The `anthropic` agent sends a whole chunk's frames in one request; the
+`claude-cli` agent reads images one per turn, so it is markedly slower on
+frame-heavy runs.
 
 Tuning rules of thumb:
 
-- **Visually repetitive content** (simulations, screencasts, lectures): scene
-  detection finds no cuts and falls back to interval sampling. Cut the spend —
-  `--max-frames 30 --chunk-frames 8` — and let the transcript carry the load,
-  or better, use `--frame-strategy transcript` so the narration picks the frames.
+- **Visually repetitive content** (simulations, screencasts, lectures): let
+  fusion do its job and cut the spend — `--max-frames 30 --chunk-frames 8`.
+- **Fast cuts / action**: raise `--max-frames`; the delta curve will find the
+  cuts on its own.
 - **The claude-cli agent reads images one per turn**, so a 20-frame chunk is a
   multi-minute call (heartbeat lines show progress). The `anthropic` agent
   sends all of a chunk's frames in a single request — much faster for
