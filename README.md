@@ -40,7 +40,7 @@ mdai deps
 mdai movie.mp4
 
 # URL source with the Anthropic API agent
-mdai https://example.com/watch?v=xyz --agent anthropic --model claude-sonnet-4-6 -o brief.md
+mdai https://example.com/watch?v=xyz --agent anthropic --model claude-sonnet-5 -o brief.md
 
 # Frames-only (skip transcript entirely)
 mdai movie.mp4 --frames-only
@@ -78,7 +78,16 @@ adapters, so adding OpenAI/ollama later is a one-file change.
 - `claude-cli` (default) — shells out to the `claude` CLI in headless mode; vision via
   image file paths. Zero API-key setup; respects your CLI's configured model.
 - `anthropic` — Anthropic Messages API over `net/http` (no SDK dependency); base64 image
-  blocks; retries on 429/5xx. Default model `claude-sonnet-4-6`.
+  blocks; retries on 429/5xx. Default model `claude-opus-5`; pass
+  `--model claude-sonnet-5` to roughly halve the cost.
+
+### Billing
+
+The two agents bill differently, which is easy to miss. `claude-cli` runs
+against your **Claude subscription** (via `claude setup-token`) — no per-token
+charge. `anthropic` uses your `ANTHROPIC_API_KEY` and is **metered API
+pricing**. A ~5-minute video at `--max-frames 30 --chunk-frames 8` runs about
+20K input / 5K output tokens — roughly $0.20-0.25 on Opus, less on Sonnet.
 
 ## Flags
 

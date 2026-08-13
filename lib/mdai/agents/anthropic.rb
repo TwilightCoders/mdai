@@ -12,15 +12,17 @@ module Mdai
     class Anthropic < Base
       API_URL = 'https://api.anthropic.com/v1/messages'.freeze
       API_VERSION = '2023-06-01'.freeze
-      DEFAULT_MODEL = 'claude-sonnet-4-6'.freeze
+      DEFAULT_MODEL = 'claude-opus-5'.freeze
       RETRYABLE = [429, 500, 502, 503, 529].freeze
 
       attr_reader :model, :max_tokens, :max_retries
 
       # **_opts swallows uniform factory kwargs this transport has no use for
       # (workspace_dir: is only meaningful to the CLI adapter).
+      # max_tokens caps thinking AND response text together, and current
+      # models think by default - 8192 truncated mid-answer.
       def initialize(model: nil, api_key: ENV.fetch('ANTHROPIC_API_KEY', nil),
-                     max_tokens: 8192, max_retries: 5, **_opts)
+                     max_tokens: 16_000, max_retries: 5, **_opts)
         super()
         @model = model || DEFAULT_MODEL
         @api_key = api_key
