@@ -78,8 +78,9 @@ adapters, so adding OpenAI/ollama later is a one-file change.
 - `claude-cli` (default) — shells out to the `claude` CLI in headless mode; vision via
   image file paths. Zero API-key setup; respects your CLI's configured model.
 - `anthropic` — Anthropic Messages API over `net/http` (no SDK dependency); base64 image
-  blocks; retries on 429/5xx. Default model `claude-opus-5`; pass
-  `--model claude-sonnet-5` to roughly halve the cost.
+  blocks; retries on 429/5xx. Default model `claude-sonnet-5` (1M context —
+  ample for this workload); pass `--model claude-opus-5` for the harder
+  reasoning tier.
 
 ### Billing
 

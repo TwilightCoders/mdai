@@ -5,7 +5,8 @@ module Mdai
   class CLI
     AGENTS = %w[claude-cli anthropic].freeze
     FRAME_STRATEGIES = %w[auto fusion transcript scene].freeze
-    POSITIVE_FLAGS = %i[interval max_frames chunk_frames chunk_window agent_timeout concurrency].freeze
+    POSITIVE_FLAGS = %i[interval max_frames chunk_frames chunk_window agent_timeout concurrency
+                        max_output_tokens single_pass_max_frames].freeze
 
     def initialize(argv)
       @argv = argv
@@ -74,6 +75,10 @@ module Mdai
           options[:agent] = v
         end
         opts.on('--model NAME', 'Model passed through to the agent') { |v| options[:model] = v }
+        opts.on('--max-output-tokens N', Integer,
+                'Output ceiling per agent call, anthropic agent (default: 16000)') do |v|
+          options[:max_output_tokens] = v
+        end
         opts.on('--agent-timeout N', Integer, 'Seconds before an agent call is killed (default: 900)') do |v|
           options[:agent_timeout] = v
         end

@@ -527,6 +527,7 @@ module Mdai
     def agent_options
       opts = { model: @options[:model], workspace_dir: @workspace.dir }
       opts[:timeout] = @options[:agent_timeout] if @options[:agent_timeout]
+      opts[:max_tokens] = @options[:max_output_tokens] if @options[:max_output_tokens]
       opts[:isolated_session] = true if concurrency > 1
       opts
     end

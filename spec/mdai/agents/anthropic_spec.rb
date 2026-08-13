@@ -96,7 +96,7 @@ RSpec.describe Mdai::Agents::Anthropic do
 
     it 'uses the cost-aware default model' do
       body = agent.request_body('x', [])
-      expect(body[:model]).to eq('claude-opus-5')
+      expect(body[:model]).to eq('claude-sonnet-5')
     end
   end
 end
