@@ -104,7 +104,9 @@ pricing**. A ~5-minute video at `--max-frames 30 --chunk-frames 8` runs about
 | `--scene-threshold T` | `0.4` | ffmpeg scene-change sensitivity (`scene` strategy) |
 | `--interval N` | off | force one frame every N seconds instead of scene-detect |
 | `--max-frames N` | `150` | hard cap (uniform downsample beyond it) |
-| `--chunk-frames N` | `20` | max frames per agent call (lower = faster, cheaper calls) |
+| `--single-pass` / `--no-single-pass` | auto | force or forbid one-call mode |
+| `--single-pass-max-frames N` | `40` | fit threshold for one-call mode |
+| `--chunk-frames N` | `20` | max frames per agent call when chunking |
 | `--chunk-window N` | `600` | max seconds of timeline per chunk |
 | `--prepare-only` | off | stop before agent calls; write prompts + chunk plan for review |
 | `--workdir PATH` | `~/.cache/mdai/<id>` | workspace/cache override |
@@ -224,6 +226,19 @@ The signal was always there — a 100× dynamic range with clear local peaks —
 it just never approached cut-shaped magnitudes. Scanning at 2fps also makes
 *gradual* transitions visible: a fade is invisible frame-to-frame but obvious
 across half-second samples.
+
+### One call or many
+
+Short movies are described in a **single call** — every frame and the full
+transcript go up together, and the model writes the document directly. Nothing
+is squeezed through a per-chunk summary first, so observations that span the
+whole film survive.
+
+Longer movies fall back to map/reduce: describe each timeline window, then
+synthesize. That exists to bound per-image attention and to keep a long run
+resumable when one call fails — real benefits at 100+ frames, pure overhead at
+30. The switch is the frame count (`--single-pass-max-frames`, default 40);
+override it either way with `--single-pass` / `--no-single-pass`.
 
 ### Speed
 

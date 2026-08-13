@@ -11,6 +11,13 @@ module Mdai
   # --max-frames, --transcript etc. re-runs exactly the affected stages.
   # force: true redoes everything.
   class Pipeline
+    # Map/reduce exists to bound attention and to make long runs resumable.
+    # Neither applies to a short movie: 30 frames plus a transcript is a
+    # fraction of the context window, and splitting it forces every
+    # cross-cutting observation through a per-chunk summary before the
+    # document is written. When it all fits, one call sees everything.
+    SINGLE_PASS_MAX_FRAMES = 40
+
     attr_reader :source, :workspace, :agent
 
     def initialize(input, options = {}, agent: nil, extractor: nil)
@@ -34,10 +41,13 @@ module Mdai
       persist_chunk_plan(chunks, transcript_source)
       return prepare_only(chunks) if @options[:prepare_only]
 
-      summaries = describe_stage(chunks, transcript_source)
       metadata = build_metadata(meta, transcript_source, frames.size)
-      synthesis = synthesize_stage(summaries, metadata)
-      render_stage(metadata, synthesis, transcript)
+      body = if single_pass?(frames)
+               single_pass_stage(frames, transcript, metadata)
+             else
+               synthesize_stage(describe_stage(chunks, transcript_source), metadata)
+             end
+      render_stage(metadata, body, transcript)
     end
 
     private
@@ -378,6 +388,31 @@ module Mdai
 
     def carry_forward(summary)
       summary[/\*\*Carry-forward:\*\*\s*(.+)/, 1]
+    end
+
+    # -- single pass ------------------------------------------------------------
+
+    def single_pass?(frames)
+      mode = @options[:single_pass]
+      return true if mode == :always
+      return false if mode == :never
+
+      frames.size <= (@options[:single_pass_max_frames] || SINGLE_PASS_MAX_FRAMES)
+    end
+
+    def single_pass_stage(frames, transcript, metadata)
+      config = agent_stage_config(metadata.transcript_source).merge(mode: 'single_pass')
+      if !force? && workspace.stage_fresh?('single_pass', config) && workspace.exist?('synthesis.md')
+        return workspace.read('synthesis.md')
+      end
+
+      UI.step("Describing the whole movie in one pass (#{frames.size} frames)")
+      prompt = Prompts.describe_whole(frames, transcript, metadata)
+      File.write(File.join(workspace.prompts_dir, 'single_pass.txt'), prompt)
+      body = agent.complete(prompt: prompt, images: frames.map(&:path))
+      workspace.write('synthesis.md', body)
+      workspace.record_stage('single_pass', config)
+      body
     end
 
     # -- stage 6: synthesize (reduce) -----------------------------------------

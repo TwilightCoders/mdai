@@ -27,9 +27,12 @@ RSpec.describe Mdai::Pipeline do
     instance_double(Mdai::Frames::Extractor, extract: frames, extract_at: frames, write_index: nil)
   end
 
-  # Mechanics specs pin the legacy scene path so they exercise caching and
-  # rendering, not frame planning; fusion has its own block below.
-  let(:options) { { workdir: workdir, output: output, frame_strategy: 'scene' } }
+  # Mechanics specs pin the legacy scene path and the chunked path so they
+  # exercise caching and rendering rather than planning or mode selection;
+  # fusion and single-pass each have their own block below.
+  let(:options) do
+    { workdir: workdir, output: output, frame_strategy: 'scene', single_pass: :never }
+  end
 
   def build_pipeline(opts = options, pipeline_agent = agent)
     described_class.new(input, opts, agent: pipeline_agent, extractor: extractor)
@@ -180,6 +183,50 @@ RSpec.describe Mdai::Pipeline do
                        Mdai::Agents::Fake.new(responses: [plan_json])).run
 
         expect(Mdai::Frames::Fingerprint).to have_received(:dedupe)
+      end
+    end
+
+    describe 'single pass' do
+      let(:base) { { workdir: workdir, output: output, frame_strategy: 'scene' } }
+
+      it 'describes a short movie in one call instead of map/reduce' do
+        one_shot = Mdai::Agents::Fake.new
+        path = build_pipeline(base, one_shot).run
+
+        expect(one_shot.calls.size).to eq(1)
+        expect(one_shot.calls.first[:images]).to eq(frames.map(&:path))
+        expect(one_shot.calls.first[:prompt]).to include('frames spanning the whole movie')
+        expect(File.read(path)).to include('# movie')
+      end
+
+      it 'writes no per-chunk summaries and caches the body as synthesis.md' do
+        build_pipeline(base).run
+
+        expect(Dir.glob(File.join(workdir, 'summaries', 'chunk_*.md'))).to be_empty
+        expect(File).to exist(File.join(workdir, 'synthesis.md'))
+        expect(File).to exist(File.join(workdir, 'prompts', 'single_pass.txt'))
+      end
+
+      it 'reuses the cached body on a re-run' do
+        build_pipeline(base).run
+        second = Mdai::Agents::Fake.new
+        build_pipeline(base, second).run
+
+        expect(second.calls).to be_empty
+      end
+
+      it 'chunks when the frame count exceeds the fit threshold' do
+        many = Mdai::Agents::Fake.new
+        build_pipeline(base.merge(single_pass_max_frames: 1), many).run
+
+        expect(many.calls.size).to eq(3) # 2 chunks + synthesis
+      end
+
+      it 'honors an explicit --single-pass over the threshold' do
+        forced = Mdai::Agents::Fake.new
+        build_pipeline(base.merge(single_pass: :always, single_pass_max_frames: 1), forced).run
+
+        expect(forced.calls.size).to eq(1)
       end
     end
 

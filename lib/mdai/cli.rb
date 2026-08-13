@@ -103,8 +103,18 @@ module Mdai
         end
         opts.on('--max-frames N', Integer, 'Cap on extracted frames (default: 150)') { |v| options[:max_frames] = v }
         opts.on('--chunk-frames N', Integer,
-                'Max frames per agent call (default: 20; lower = faster calls)') do |v|
+                'Max frames per agent call when chunking (default: 20)') do |v|
           options[:chunk_frames] = v
+        end
+        opts.on('--single-pass', 'Always describe the whole movie in one call') do
+          options[:single_pass] = :always
+        end
+        opts.on('--no-single-pass', 'Always chunk, even when it would fit in one call') do
+          options[:single_pass] = :never
+        end
+        opts.on('--single-pass-max-frames N', Integer,
+                "Fit threshold for one-call mode (default: #{Pipeline::SINGLE_PASS_MAX_FRAMES})") do |v|
+          options[:single_pass_max_frames] = v
         end
         opts.on('--chunk-window N', Integer, 'Max seconds per timeline chunk (default: 600)') do |v|
           options[:chunk_window] = v

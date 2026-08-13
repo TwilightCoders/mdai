@@ -31,6 +31,10 @@ Metrics/ClassLength:
   Exclude:
     - lib/mdai/pipeline.rb # the orchestrator deliberately hosts all 7 stage methods
 
+Metrics/ModuleLength:
+  Exclude:
+    - lib/mdai/prompts.rb # prompt text, not logic - splitting it hurts readability
+
 Metrics/CyclomaticComplexity:
   Max: 12
 

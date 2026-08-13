@@ -45,12 +45,20 @@ module Mdai
     # Each frame is listed with why it was selected, so the vision agent
     # knows what it is meant to be looking for.
     def frame_listing(chunk)
-      listing = chunk.frames.map do |frame|
+      "You are given #{chunk.frames.size} frames from this window, in " \
+        "chronological order:\n#{frame_lines(chunk.frames)}"
+    end
+
+    def frame_listing_for(frames)
+      "You are given #{frames.size} frames spanning the whole movie, in " \
+        "chronological order:\n#{frame_lines(frames)}"
+    end
+
+    def frame_lines(frames)
+      frames.map do |frame|
         why = frame.provenance.to_s.empty? ? '' : " - selected because #{frame.provenance}"
         "- #{Clock.hhmmss(frame.seconds)}#{why}"
-      end
-      "You are given #{chunk.frames.size} frames from this window, in " \
-        "chronological order:\n#{listing.join("\n")}"
+      end.join("\n")
     end
 
     # Frame-planning pass (cheap, text-only): read the transcript and pick
@@ -74,6 +82,52 @@ module Mdai
         Transcript:
         #{transcript.to_prompt_text}
       PROMPT
+    end
+
+    # Single-pass: when the whole movie fits comfortably in one call, the
+    # model sees every frame and the full transcript at once and writes the
+    # document directly. Nothing is squeezed through a per-chunk summary,
+    # so cross-cutting observations survive.
+    def describe_whole(frames, transcript, metadata)
+      parts = []
+      parts << <<~INTRO.strip
+        You are writing a comprehensive markdown brief describing a movie, for
+        consumption by another AI agent (dense, factual, structured - not a
+        review). You are given the movie's frames and its transcript.
+
+        Title: #{metadata.title}
+        Duration: #{Clock.hhmmss(metadata.duration_s || 0)}
+        Transcript source: #{metadata.transcript_source}
+      INTRO
+
+      parts << frame_listing_for(frames) unless frames.empty?
+      parts << if transcript && !transcript.empty?
+                 "Full transcript:\n#{transcript.to_prompt_text}"
+               else
+                 'No transcript is available; describe what the frames show.'
+               end
+
+      parts << <<~TASK.strip
+        Write the document body with exactly these markdown sections:
+
+        ## Overview
+        2-4 dense paragraphs: premise, setting, principal characters, narrative
+        arc, tone, and resolution.
+
+        ## Characters & Speakers
+        A bullet list: **Name/label** - who they are and what they do.
+        Use speaker labels from the transcript when real names are not evident.
+
+        ## Timeline
+        Scene-by-scene, each as:
+        ### [HH:MM:SS-HH:MM:SS] <short scene label>
+        **Visual:** what is on screen - setting, characters, actions, on-screen text.
+        **Dialogue:** key lines or a tight paraphrase.
+
+        Output ONLY those three sections - no preamble, no frontmatter, no code fences.
+      TASK
+
+      parts.join("\n\n")
     end
 
     # Reduce step: synthesize the final document body from all chunk summaries.
