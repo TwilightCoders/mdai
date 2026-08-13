@@ -12,18 +12,23 @@ RSpec.describe Mdai::Agents::ClaudeCli do
     it 'builds the headless invocation' do
       expect(agent.argv).to eq(
         ['claude', '-p', '--output-format', 'text', '--allowedTools', 'Read',
-         '--no-session-persistence', '--model', 'opus', '--add-dir', '/ws']
+         '--model', 'opus', '--add-dir', '/ws']
       )
     end
 
     it 'omits optional flags when unset' do
       expect(described_class.new.argv).to eq(
-        ['claude', '-p', '--output-format', 'text', '--allowedTools', 'Read', '--no-session-persistence']
+        ['claude', '-p', '--output-format', 'text', '--allowedTools', 'Read']
       )
     end
 
-    it 'disables session persistence so concurrent calls cannot collide' do
-      expect(agent.argv).to include('--no-session-persistence')
+    it 'leaves the sequential invocation untouched' do
+      expect(agent.argv).not_to include('--no-session-persistence')
+    end
+
+    it 'isolates the session only when asked (concurrent runs)' do
+      isolated = described_class.new(isolated_session: true)
+      expect(isolated.argv).to include('--no-session-persistence')
     end
   end
 
@@ -43,7 +48,7 @@ RSpec.describe Mdai::Agents::ClaudeCli do
     it 'sends the prompt over stdin and returns stdout' do
       expect(agent).to receive(:run_with_timeout)
         .with(['claude', '-p', '--output-format', 'text', '--allowedTools', 'Read',
-               '--no-session-persistence', '--model', 'opus', '--add-dir', '/ws'],
+               '--model', 'opus', '--add-dir', '/ws'],
               %r{Describe\..*/f/a\.jpg}m)
         .and_return(["  the description  \n", '', success])
 

@@ -12,16 +12,17 @@ module Mdai
       DEFAULT_TIMEOUT = 900 # seconds per call; vision calls can be slow
       HEARTBEAT = 60 # progress tick interval so a long call never looks hung
 
-      attr_reader :model, :workspace_dir, :command, :timeout, :heartbeat
+      attr_reader :model, :workspace_dir, :command, :timeout, :heartbeat, :isolated_session
 
-      def initialize(model: nil, workspace_dir: nil, command: 'claude',
-                     timeout: DEFAULT_TIMEOUT, heartbeat: HEARTBEAT, **_opts)
+      def initialize(model: nil, workspace_dir: nil, command: 'claude', timeout: DEFAULT_TIMEOUT,
+                     heartbeat: HEARTBEAT, isolated_session: false, **_opts)
         super()
         @model = model
         @workspace_dir = workspace_dir
         @command = command
         @timeout = timeout
         @heartbeat = heartbeat
+        @isolated_session = isolated_session
       end
 
       def complete(prompt:, images: [])
@@ -34,10 +35,12 @@ module Mdai
       end
 
       def argv
-        # --no-session-persistence: these are one-shot calls, and without it
-        # concurrent invocations collide writing shared session state.
-        argv = [command, '-p', '--output-format', 'text',
-                '--allowedTools', 'Read', '--no-session-persistence']
+        argv = [command, '-p', '--output-format', 'text', '--allowedTools', 'Read']
+        # Only for concurrent runs: parallel invocations may collide writing
+        # shared session state. Deliberately NOT added to the sequential
+        # path, which is known to work as-is and must not be perturbed on
+        # an unverified hypothesis.
+        argv << '--no-session-persistence' if isolated_session
         argv += ['--model', model] if model
         argv += ['--add-dir', workspace_dir] if workspace_dir
         argv

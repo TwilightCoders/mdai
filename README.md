@@ -222,9 +222,12 @@ at a time, trading the carry-forward chain (each chunk seeing a summary of
 what came before) for wall-clock. The synthesis pass still sees every chunk,
 so the loss is bounded to cross-chunk callbacks.
 
-The `anthropic` agent sends a whole chunk's frames in one request; the
-`claude-cli` agent reads images one per turn, so it is markedly slower on
-frame-heavy runs.
+**The dominant cost is the agent, not the pipeline.** The `anthropic` agent
+sends a whole chunk's frames in one request. The `claude-cli` agent reads
+images one per turn, so a 20-frame chunk is a multi-minute call — attacking
+that with concurrency treats the symptom, and running several CLIs at once
+has proven unreliable in practice. For frame-heavy runs prefer
+`--agent anthropic`, and lower `--chunk-frames`.
 
 Tuning rules of thumb:
 

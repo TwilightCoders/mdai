@@ -309,7 +309,7 @@ module Mdai
     # carries its own transcript slice, and the synthesis pass sees them
     # all, so the loss is bounded to cross-chunk callbacks.
     def describe_parallel(chunks)
-      UI.info("Describing #{chunks.size} chunks, #{concurrency} at a time (no carry-forward)")
+      announce_parallel(chunks.size)
       results = Array.new(chunks.size)
       errors = Queue.new
       queue = Queue.new
@@ -353,6 +353,14 @@ module Mdai
       summary = agent.complete(prompt: prompt, images: chunk.frames.map(&:path))
       File.write(path, summary)
       summary
+    end
+
+    def announce_parallel(total)
+      UI.info("Describing #{total} chunks, #{concurrency} at a time (no carry-forward)")
+      return unless (@options[:agent] || 'claude-cli') == 'claude-cli'
+
+      UI.warn('Running the claude CLI concurrently is not well proven; if calls fail or hang, ' \
+              'use --concurrency 1, or --agent anthropic which sends a whole chunk in one request')
     end
 
     def carry_forward(summary)
@@ -471,6 +479,7 @@ module Mdai
     def agent_options
       opts = { model: @options[:model], workspace_dir: @workspace.dir }
       opts[:timeout] = @options[:agent_timeout] if @options[:agent_timeout]
+      opts[:isolated_session] = true if concurrency > 1
       opts
     end
 
