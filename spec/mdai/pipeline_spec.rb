@@ -191,6 +191,39 @@ RSpec.describe Mdai::Pipeline do
       end
     end
 
+    describe 'frame budget sensing' do
+      def budget_for(seconds)
+        build_pipeline.send(:frame_budget, seconds)
+      end
+
+      it 'scales sub-linearly with duration' do
+        expect(budget_for(60)).to eq(13)      # 1 min
+        expect(budget_for(300)).to eq(30)     # 5 min
+        expect(budget_for(900)).to eq(52)     # 15 min
+        expect(budget_for(3600)).to eq(104)   # 1 hour
+      end
+
+      it 'clamps to a sane floor and ceiling' do
+        expect(budget_for(1)).to eq(described_class::MIN_FRAMES)
+        expect(budget_for(100_000)).to eq(described_class::MAX_FRAMES)
+      end
+
+      it 'never spends more than 24x the frames for 24x the runtime' do
+        expect(budget_for(7200)).to be < budget_for(300) * 24
+      end
+
+      it 'defers to an explicit --max-frames' do
+        pipeline = described_class.new(input, options.merge(max_frames: 7),
+                                       agent: agent, extractor: extractor)
+        expect(pipeline.send(:frame_budget, 3600)).to eq(7)
+      end
+
+      it 'falls back to the base budget when duration is unknown' do
+        expect(budget_for(nil)).to eq(described_class::BASE_FRAMES)
+        expect(budget_for(0)).to eq(described_class::BASE_FRAMES)
+      end
+    end
+
     describe 'single pass' do
       let(:base) { { workdir: workdir, output: output, frame_strategy: 'scene' } }
 
@@ -308,7 +341,9 @@ RSpec.describe Mdai::Pipeline do
         build_pipeline(options.merge(max_frames: 42)).run
         second_config = JSON.parse(File.read(File.join(workdir, 'config', 'frames.json')))
 
-        expect(first_config['max_frames']).to be_nil
+        # With no flag the config records the budget sensed from duration
+        # (1200s -> 60), so a changed sensed budget also invalidates.
+        expect(first_config['max_frames']).to eq(60)
         expect(second_config['max_frames']).to eq(42)
       end
 

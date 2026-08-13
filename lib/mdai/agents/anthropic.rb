@@ -25,7 +25,7 @@ module Mdai
       # raises it, and guard_stop_reason fails loudly rather than caching
       # a truncated document.
       def initialize(model: nil, api_key: ENV.fetch('ANTHROPIC_API_KEY', nil),
-                     max_tokens: 16_000, max_retries: 5, **_opts)
+                     max_tokens: 32_000, max_retries: 5, **_opts)
         super()
         @model = model || DEFAULT_MODEL
         @api_key = api_key

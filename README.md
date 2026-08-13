@@ -104,7 +104,7 @@ pricing**. A ~5-minute video at `--max-frames 30 --chunk-frames 8` runs about
 | `--keep-duplicates` | off | skip perceptual dedup of near-identical frames |
 | `--scene-threshold T` | `0.4` | ffmpeg scene-change sensitivity (`scene` strategy) |
 | `--interval N` | off | force one frame every N seconds instead of scene-detect |
-| `--max-frames N` | `150` | hard cap (uniform downsample beyond it) |
+| `--max-frames N` | *sensed from duration* | override the frame budget |
 | `--single-pass` / `--no-single-pass` | auto | force or forbid one-call mode |
 | `--single-pass-max-frames N` | `40` | fit threshold for one-call mode |
 | `--chunk-frames N` | `20` | max frames per agent call when chunking |
@@ -227,6 +227,25 @@ The signal was always there — a 100× dynamic range with clear local peaks —
 it just never approached cut-shaped magnitudes. Scanning at 2fps also makes
 *gradual* transitions visible: a fade is invisible frame-to-frame but obvious
 across half-second samples.
+
+### Defaults sense the video
+
+You shouldn't have to tune anything for a normal run. `mdai <url>` reads the
+video's duration and sizes the work to it — the frame budget scales
+**sub-linearly**, so coverage grows while density falls, the way you'd actually
+skim longer material:
+
+| Duration | Frames |
+|---|---|
+| 1 min | 13 |
+| 5 min | 30 |
+| 15 min | 52 |
+| 30 min | 73 |
+| 1 hour | 104 |
+| 2 hours | 147 |
+
+A two-hour film gets 5× the frames of a five-minute clip, not 24×. Every flag
+below remains available to override the sensed value when you need to.
 
 ### One call or many
 

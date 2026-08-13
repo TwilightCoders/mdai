@@ -18,6 +18,17 @@ module Mdai
     # document is written. When it all fits, one call sees everything.
     SINGLE_PASS_MAX_FRAMES = 40
 
+    # Frame budget scales with duration, but SUB-linearly: a two-hour film
+    # does not need twenty-four times the frames of a five-minute clip.
+    # Square-root scaling grows coverage while letting density fall, which
+    # is how a viewer actually skims longer material.
+    #   1 min -> 13    5 min -> 30    15 min -> 52
+    #  30 min -> 73   60 min -> 104   2 hr  -> 147
+    BASE_FRAMES = 30
+    BASE_DURATION_S = 300.0
+    MIN_FRAMES = 12
+    MAX_FRAMES = 150
+
     attr_reader :source, :workspace, :agent
 
     def initialize(input, options = {}, agent: nil, extractor: nil)
@@ -27,7 +38,9 @@ module Mdai
 
       @workspace = Workspace.new(@source, workdir: options[:workdir])
       @agent = agent || Agents::Base.build(options[:agent], **agent_options)
-      @extractor = extractor || build_extractor
+      # Built lazily: the frame budget is sensed from the video's duration,
+      # which is not known until the acquire stage has run.
+      @extractor = extractor
     end
 
     # → path of the final markdown document (or the workspace dir when
@@ -132,21 +145,33 @@ module Mdai
     # -- stage 3: frames ----------------------------------------------------
 
     def frames_stage(meta, transcript)
+      @extractor ||= build_extractor(meta['duration_s'])
       strategy = frame_strategy(transcript)
-      config = frames_config(strategy)
-      index_path = File.join(workspace.frames_dir, 'index.json')
-      if !force? && workspace.stage_fresh?('frames', config) && File.exist?(index_path)
-        return JSON.parse(File.read(index_path)).map do |hash|
-          Frames::Frame.new(path: hash['path'], seconds: hash['seconds'], provenance: hash['provenance'])
-        end
-      end
+      config = frames_config(strategy, meta['duration_s'])
+      cached = cached_frames(config)
+      return cached if cached
 
       workspace.sweep_frames!
-      UI.step("Extracting frames (#{strategy})")
+      announce_extraction(strategy, meta['duration_s'])
       frames = extract_frames(strategy, meta, transcript)
       workspace.record_stage('frames', config)
       UI.info("#{frames.size} frames")
       frames
+    end
+
+    def cached_frames(config)
+      index_path = File.join(workspace.frames_dir, 'index.json')
+      return nil if force? || !workspace.stage_fresh?('frames', config) || !File.exist?(index_path)
+
+      JSON.parse(File.read(index_path)).map do |hash|
+        Frames::Frame.new(path: hash['path'], seconds: hash['seconds'], provenance: hash['provenance'])
+      end
+    end
+
+    def announce_extraction(strategy, duration_s)
+      budget = frame_budget(duration_s)
+      sensed = @options[:max_frames] ? '' : " sensed from #{Clock.hhmmss(duration_s || 0)} of video"
+      UI.step("Extracting frames (#{strategy}, budget #{budget}#{sensed})")
     end
 
     def frame_strategy(transcript)
@@ -179,7 +204,7 @@ module Mdai
       nominations = transcript_nominations(meta, transcript)
       return [] if curve.nil? && nominations.empty?
 
-      budget = @options[:max_frames] || Frames::Extractor::DEFAULT_MAX_FRAMES
+      budget = frame_budget(meta['duration_s'])
       candidates = Frames::FusionPlanner.new(budget: budget, duration_s: meta['duration_s'])
                                         .plan(delta_curve: curve, nominations: nominations)
       return [] if candidates.empty?
@@ -216,8 +241,8 @@ module Mdai
       return [] if transcript.nil? || transcript.empty?
 
       UI.info('Planning frames from transcript cues (text-only agent call)')
-      budget = @options[:max_frames] || Frames::Extractor::DEFAULT_MAX_FRAMES
-      Frames::Planner.new(agent: agent, max_frames: budget).plan(transcript, meta['duration_s'])
+      Frames::Planner.new(agent: agent, max_frames: frame_budget(meta['duration_s']))
+                     .plan(transcript, meta['duration_s'])
     end
 
     def dedupe_frames(frames)
@@ -453,12 +478,12 @@ module Mdai
       }
     end
 
-    def frames_config(strategy)
+    def frames_config(strategy, duration_s)
       config = {
         strategy: strategy,
         scene_threshold: @options[:scene_threshold],
         interval: @options[:interval],
-        max_frames: @options[:max_frames]
+        max_frames: frame_budget(duration_s)
       }
       # Every strategy but 'scene' consults the transcript, so the plan
       # depends on both the transcript content and the planning model -
@@ -532,11 +557,21 @@ module Mdai
       opts
     end
 
-    def build_extractor
+    # Explicit --max-frames always wins; otherwise the budget is sensed
+    # from the video's own duration.
+    def frame_budget(duration_s)
+      return @options[:max_frames] if @options[:max_frames]
+      return BASE_FRAMES unless duration_s.to_f.positive?
+
+      scaled = BASE_FRAMES * Math.sqrt(duration_s.to_f / BASE_DURATION_S)
+      scaled.round.clamp(MIN_FRAMES, MAX_FRAMES)
+    end
+
+    def build_extractor(duration_s)
       extractor_options = {
         scene_threshold: @options[:scene_threshold],
         interval: @options[:interval],
-        max_frames: @options[:max_frames]
+        max_frames: frame_budget(duration_s)
       }.compact
       Frames::Extractor.new(**extractor_options)
     end
