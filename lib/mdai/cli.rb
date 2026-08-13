@@ -4,8 +4,8 @@ module Mdai
   # mdai <url|file> [flags] | mdai version | mdai deps
   class CLI
     AGENTS = %w[claude-cli anthropic].freeze
-    FRAME_STRATEGIES = %w[auto transcript].freeze
-    POSITIVE_FLAGS = %i[interval max_frames chunk_frames chunk_window agent_timeout].freeze
+    FRAME_STRATEGIES = %w[auto fusion transcript scene].freeze
+    POSITIVE_FLAGS = %i[interval max_frames chunk_frames chunk_window agent_timeout concurrency].freeze
 
     def initialize(argv)
       @argv = argv
@@ -85,8 +85,15 @@ module Mdai
           options[:frames_only] = true
         end
         opts.on('--frame-strategy MODE',
-                'auto (scene-detect/interval) or transcript (two-pass: agent picks timestamps)') do |v|
+                'auto/fusion (delta curve + transcript cues), transcript, or scene (default: auto)') do |v|
           options[:frame_strategy] = v
+        end
+        opts.on('--concurrency N', Integer,
+                'Describe N chunks at a time; >1 trades carry-forward for speed (default: 1)') do |v|
+          options[:concurrency] = v
+        end
+        opts.on('--keep-duplicates', 'Skip perceptual dedup of near-identical frames') do
+          options[:keep_duplicates] = true
         end
         opts.on('--scene-threshold T', Float, 'Scene-change sensitivity (default: 0.4)') do |v|
           options[:scene_threshold] = v

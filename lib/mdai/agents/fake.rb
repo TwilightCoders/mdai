@@ -12,13 +12,16 @@ module Mdai
         super()
         @calls = []
         @responses = responses&.dup
+        @mutex = Mutex.new
       end
 
       def complete(prompt:, images: [])
-        @calls << { prompt: prompt, images: images }
-        return @responses.shift if @responses && !@responses.empty?
+        @mutex.synchronize do
+          @calls << { prompt: prompt, images: images }
+          return @responses.shift if @responses && !@responses.empty?
 
-        "FAKE RESPONSE #{@calls.size}\n**Carry-forward:** fake continuity #{@calls.size}."
+          "FAKE RESPONSE #{@calls.size}\n**Carry-forward:** fake continuity #{@calls.size}."
+        end
       end
 
       def model

@@ -20,11 +20,7 @@ module Mdai
 
       parts << "Story so far (from earlier segments):\n#{prior_summary}" if prior_summary && !prior_summary.empty?
 
-      unless chunk.frames.empty?
-        stamps = chunk.frames.map { |frame| Clock.hhmmss(frame.seconds) }
-        parts << "You are given #{chunk.frames.size} frames from this window, in " \
-                 "chronological order, at these timestamps: #{stamps.join(', ')}."
-      end
+      parts << frame_listing(chunk) unless chunk.frames.empty?
 
       transcript_text = chunk.transcript&.empty? == false ? chunk.transcript.to_prompt_text : nil
       parts << if transcript_text
@@ -44,6 +40,17 @@ module Mdai
       TASK
 
       parts.join("\n\n")
+    end
+
+    # Each frame is listed with why it was selected, so the vision agent
+    # knows what it is meant to be looking for.
+    def frame_listing(chunk)
+      listing = chunk.frames.map do |frame|
+        why = frame.provenance.to_s.empty? ? '' : " - selected because #{frame.provenance}"
+        "- #{Clock.hhmmss(frame.seconds)}#{why}"
+      end
+      "You are given #{chunk.frames.size} frames from this window, in " \
+        "chronological order:\n#{listing.join("\n")}"
     end
 
     # Frame-planning pass (cheap, text-only): read the transcript and pick

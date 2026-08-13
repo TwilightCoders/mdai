@@ -127,7 +127,7 @@ module Mdai
       index_path = File.join(workspace.frames_dir, 'index.json')
       if !force? && workspace.stage_fresh?('frames', config) && File.exist?(index_path)
         return JSON.parse(File.read(index_path)).map do |hash|
-          Frames::Frame.new(path: hash['path'], seconds: hash['seconds'])
+          Frames::Frame.new(path: hash['path'], seconds: hash['seconds'], provenance: hash['provenance'])
         end
       end
 
@@ -139,38 +139,98 @@ module Mdai
       frames
     end
 
-    # 'transcript' needs a transcript to guide it; otherwise fall back.
     def frame_strategy(transcript)
       strategy = @options[:frame_strategy] || 'auto'
       if strategy == 'transcript' && (transcript.nil? || transcript.empty?)
-        UI.warn('No transcript available to guide frame selection; using auto strategy')
+        UI.warn('No transcript available to guide frame selection; falling back to visual deltas')
         return 'auto'
       end
       strategy
     end
 
     def extract_frames(strategy, meta, transcript)
-      if strategy == 'transcript'
-        frames = transcript_guided_frames(meta, transcript)
-        return frames unless frames.empty?
+      frames = case strategy
+               when 'scene' then []                                    # force the legacy path
+               when 'transcript' then fused_frames(meta, transcript, delta: false)
+               else fused_frames(meta, transcript, delta: true)        # auto/fusion
+               end
+      return frames unless frames.empty?
 
-        UI.warn('Transcript-guided planning produced no frames; using auto strategy')
-      end
+      UI.warn('Frame planning produced nothing; falling back to scene detection') unless strategy == 'scene'
       @extractor.extract(meta['video_path'], workspace.frames_dir, meta['duration_s'])
     end
 
-    # Two-pass: a cheap text-only agent call nominates timestamps from the
-    # transcript, then ffmpeg seeks exactly those moments.
-    def transcript_guided_frames(meta, transcript)
-      UI.info('Planning frames from the transcript (text-only agent call)')
-      planner = Frames::Planner.new(agent: agent, max_frames: @options[:max_frames] ||
-                                                             Frames::Extractor::DEFAULT_MAX_FRAMES)
-      plan = planner.plan(transcript, meta['duration_s'])
-      workspace.write('frame_plan.json', JSON.pretty_generate(plan.map { |e| e.transform_keys(&:to_s) }))
-      return [] if plan.empty?
+    # The conjoined strategy: a whole-video visual delta curve (cheap, no
+    # LLM) fused with transcript salience cues (one text-only agent call),
+    # snapped to settled frames, budgeted by information density, and
+    # perceptually deduped.
+    def fused_frames(meta, transcript, delta:)
+      curve = delta ? delta_curve(meta) : nil
+      nominations = transcript_nominations(meta, transcript)
+      return [] if curve.nil? && nominations.empty?
 
-      UI.info("Planned #{plan.size} frames from transcript cues")
-      @extractor.extract_at(meta['video_path'], workspace.frames_dir, plan.map { |e| e[:seconds] })
+      budget = @options[:max_frames] || Frames::Extractor::DEFAULT_MAX_FRAMES
+      candidates = Frames::FusionPlanner.new(budget: budget, duration_s: meta['duration_s'])
+                                        .plan(delta_curve: curve, nominations: nominations)
+      return [] if candidates.empty?
+
+      UI.info("Planned #{candidates.size} frames (#{plan_breakdown(candidates)})")
+      persist_frame_plan(candidates)
+      dedupe_frames(@extractor.extract_at(meta['video_path'], workspace.frames_dir, candidates))
+    end
+
+    # Pass 1 - cached because it is a pure function of the video.
+    def delta_curve(meta)
+      cached = File.join(workspace.frames_dir, 'delta_curve.json')
+      return Frames::DeltaCurve.from_json(JSON.parse(File.read(cached))) if !force? && File.exist?(cached)
+
+      UI.info('Scanning visual delta across the whole video')
+      curve = Frames::DeltaCurve.scan(meta['video_path'])
+      File.write(cached, JSON.generate(curve.to_json_data))
+      UI.info("Delta curve: #{curve.size} samples")
+      curve
+    rescue Error => e
+      UI.warn("Visual delta scan failed (#{e.message.lines.first&.strip}); planning without it")
+      nil
+    end
+
+    # Pass 2 - one cheap text-only agent call over the transcript.
+    def transcript_nominations(meta, transcript)
+      return [] if transcript.nil? || transcript.empty?
+
+      UI.info('Planning frames from transcript cues (text-only agent call)')
+      budget = @options[:max_frames] || Frames::Extractor::DEFAULT_MAX_FRAMES
+      Frames::Planner.new(agent: agent, max_frames: budget).plan(transcript, meta['duration_s'])
+    end
+
+    def dedupe_frames(frames)
+      return frames if @options[:keep_duplicates]
+
+      deduped = Frames::Fingerprint.dedupe(frames)
+      dropped = frames.size - deduped.size
+      if dropped.positive?
+        UI.info("Dropped #{dropped} near-duplicate frame(s); #{deduped.size} remain")
+        @extractor.write_index(deduped, workspace.frames_dir)
+      end
+      deduped
+    end
+
+    def plan_breakdown(candidates)
+      both = candidates.count { |c| c.sources.include?(:transcript) && c.sources.include?(:delta) }
+      cue = candidates.count { |c| c.sources == [:transcript] }
+      visual = candidates.count { |c| c.sources == [:delta] }
+      coverage = candidates.count { |c| c.sources.include?(:coverage) }
+      "#{both} both, #{cue} cue-only, #{visual} visual-only, #{coverage} coverage"
+    end
+
+    def persist_frame_plan(candidates)
+      workspace.write('frame_plan.json', JSON.pretty_generate(
+                                           candidates.map do |c|
+                                             { 'seconds' => c.seconds, 'sources' => c.sources.map(&:to_s),
+                                               'reason' => c.reason, 'delta_score' => c.delta_score,
+                                               'provenance' => c.provenance }
+                                           end
+                                         ))
     end
 
     # -- stage 4: chunk plan ---------------------------------------------------
@@ -223,15 +283,51 @@ module Mdai
       config = agent_stage_config(transcript_source)
       workspace.sweep_summaries! if force? || !workspace.stage_fresh?('describe', config)
 
+      summaries = concurrency > 1 ? describe_parallel(chunks) : describe_sequential(chunks)
+      workspace.record_stage('describe', config)
+      summaries
+    end
+
+    def concurrency
+      [@options[:concurrency] || 1, 1].max
+    end
+
+    # Sequential keeps the carry-forward chain: each chunk sees a running
+    # summary of what came before, which preserves narrative continuity.
+    def describe_sequential(chunks)
       priors = []
-      summaries = chunks.map do |chunk|
+      chunks.map do |chunk|
         summary = describe_chunk(chunk, chunks.size, priors)
         carry = carry_forward(summary)
         priors << carry if carry
         summary
       end
-      workspace.record_stage('describe', config)
-      summaries
+    end
+
+    # Parallel trades that continuity for wall-clock: chunks are
+    # independent, so they cannot see each other's summaries. Each still
+    # carries its own transcript slice, and the synthesis pass sees them
+    # all, so the loss is bounded to cross-chunk callbacks.
+    def describe_parallel(chunks)
+      UI.info("Describing #{chunks.size} chunks, #{concurrency} at a time (no carry-forward)")
+      results = Array.new(chunks.size)
+      queue = Queue.new
+      chunks.each_with_index { |chunk, index| queue << [chunk, index] }
+
+      Array.new([concurrency, chunks.size].min) do
+        Thread.new do
+          loop do
+            chunk, index = begin
+              queue.pop(true)
+            rescue ThreadError
+              break
+            end
+            results[index] = describe_chunk(chunk, chunks.size, [])
+          end
+        end
+      end.each(&:join)
+
+      results
     end
 
     def describe_chunk(chunk, total, priors)
@@ -296,9 +392,10 @@ module Mdai
         interval: @options[:interval],
         max_frames: @options[:max_frames]
       }
-      if strategy == 'transcript'
-        # The plan derives from the transcript and the planning model, so
-        # changes to either re-plan and re-extract.
+      # Every strategy but 'scene' consults the transcript, so the plan
+      # depends on both the transcript content and the planning model -
+      # a change to either must re-plan and re-extract.
+      if strategy != 'scene' && workspace.exist?('transcript.json')
         config[:planner] = { agent: @options[:agent] || 'claude-cli', model: agent_model }
         config[:transcript_digest] = Digest::MD5.hexdigest(workspace.read('transcript.json'))
       end

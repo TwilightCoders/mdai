@@ -23,9 +23,13 @@ RSpec.describe Mdai::Pipeline do
   end
 
   let(:agent) { Mdai::Agents::Fake.new }
-  let(:extractor) { instance_double(Mdai::Frames::Extractor, extract: frames, extract_at: frames) }
+  let(:extractor) do
+    instance_double(Mdai::Frames::Extractor, extract: frames, extract_at: frames, write_index: nil)
+  end
 
-  let(:options) { { workdir: workdir, output: output } }
+  # Mechanics specs pin the legacy scene path so they exercise caching and
+  # rendering, not frame planning; fusion has its own block below.
+  let(:options) { { workdir: workdir, output: output, frame_strategy: 'scene' } }
 
   def build_pipeline(opts = options, pipeline_agent = agent)
     described_class.new(input, opts, agent: pipeline_agent, extractor: extractor)
@@ -114,35 +118,85 @@ RSpec.describe Mdai::Pipeline do
       expect(plan['chunks'].first).to include('frames' => 1)
     end
 
-    describe 'transcript-guided frame strategy' do
+    describe 'frame planning strategies' do
       let(:plan_json) { '{"timestamps": [{"seconds": 10, "reason": "deixis"}, {"seconds": 700, "reason": "chart"}]}' }
+      let(:delta) do
+        samples = (0..120).map { |i| [i * 10.0, 0.05] }
+        samples[3] = [30.0, 2.0]
+        Mdai::Frames::DeltaCurve.new(
+          samples.map { |t, s| Mdai::Frames::DeltaCurve::Sample.new(t: t, score: s) }
+        )
+      end
 
-      it 'plans timestamps from the transcript then extracts exactly those' do
+      before { allow(Mdai::Frames::DeltaCurve).to receive(:scan).and_return(delta) }
+
+      it 'fuses visual deltas with transcript cues by default' do
+        planning_agent = Mdai::Agents::Fake.new(responses: [plan_json])
+        build_pipeline({ workdir: workdir, output: output }, planning_agent).run
+
+        expect(Mdai::Frames::DeltaCurve).to have_received(:scan)
+        expect(extractor).to have_received(:extract_at)
+        expect(extractor).not_to have_received(:extract)
+
+        plan = JSON.parse(File.read(File.join(workdir, 'frame_plan.json')))
+        expect(plan.flat_map { |c| c['sources'] }.uniq).to include('transcript', 'delta')
+        expect(plan.map { |c| c['reason'] }).to include('deixis')
+      end
+
+      it 'caches the delta curve as a reviewable artifact' do
+        build_pipeline({ workdir: workdir, output: output }, Mdai::Agents::Fake.new(responses: [plan_json])).run
+        cached = File.join(workdir, 'frames', 'delta_curve.json')
+        expect(File).to exist(cached)
+        expect(JSON.parse(File.read(cached)).first).to include('t', 'score')
+      end
+
+      it 'plans from deltas alone when there is no transcript' do
+        build_pipeline({ workdir: workdir, output: output, frames_only: true }).run
+
+        expect(extractor).to have_received(:extract_at)
+        plan = JSON.parse(File.read(File.join(workdir, 'frame_plan.json')))
+        expect(plan.flat_map { |c| c['sources'] }.uniq).not_to include('transcript')
+      end
+
+      it 'skips the delta scan for the transcript-only strategy' do
         planning_agent = Mdai::Agents::Fake.new(responses: [plan_json])
         build_pipeline(options.merge(frame_strategy: 'transcript'), planning_agent).run
 
+        expect(Mdai::Frames::DeltaCurve).not_to have_received(:scan)
         expect(extractor).to have_received(:extract_at)
-          .with(input, File.join(workdir, 'frames'), [10.0, 700.0])
-        expect(extractor).not_to have_received(:extract)
-        plan = JSON.parse(File.read(File.join(workdir, 'frame_plan.json')))
-        expect(plan.first).to include('seconds' => 10.0, 'reason' => 'deixis')
-        # plan call + 2 describes + synthesis
-        expect(planning_agent.calls.size).to eq(4)
-        expect(planning_agent.calls.first[:images]).to eq([])
       end
 
-      it 'falls back to auto when planning yields nothing' do
+      it 'falls back to scene detection when planning yields nothing' do
         unhelpful = Mdai::Agents::Fake.new(responses: ['no json here'])
+        allow(Mdai::Frames::DeltaCurve).to receive(:scan).and_return(Mdai::Frames::DeltaCurve.new)
         build_pipeline(options.merge(frame_strategy: 'transcript'), unhelpful).run
 
         expect(extractor).to have_received(:extract)
       end
 
-      it 'falls back to auto without a transcript' do
-        build_pipeline(options.merge(frame_strategy: 'transcript', frames_only: true)).run
+      it 'drops near-duplicate frames before describing' do
+        allow(Mdai::Frames::Fingerprint).to receive(:dedupe).and_return([frames.first])
+        build_pipeline({ workdir: workdir, output: output },
+                       Mdai::Agents::Fake.new(responses: [plan_json])).run
 
-        expect(extractor).to have_received(:extract)
-        expect(extractor).not_to have_received(:extract_at)
+        expect(Mdai::Frames::Fingerprint).to have_received(:dedupe)
+      end
+    end
+
+    describe 'concurrency' do
+      it 'describes chunks in parallel and still renders them in order' do
+        parallel_agent = Mdai::Agents::Fake.new
+        path = build_pipeline(options.merge(concurrency: 4), parallel_agent).run
+
+        expect(parallel_agent.calls.size).to eq(3)
+        summaries = Dir.glob(File.join(workdir, 'summaries', 'chunk_*.md'))
+        expect(summaries.size).to eq(2)
+        expect(File.read(path)).to include('# movie')
+      end
+
+      it 'keeps carry-forward when run sequentially' do
+        build_pipeline.run
+        expect(agent.calls[1][:prompt]).to include('fake continuity 1')
       end
     end
 

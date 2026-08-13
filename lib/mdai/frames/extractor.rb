@@ -43,16 +43,37 @@ module Mdai
       # Targeted extraction for the transcript-guided strategy: one fast
       # seek per planned timestamp. Seeks past EOF simply yield no file and
       # are dropped. → [Frame]; also writes frames/index.json.
-      def extract_at(video_path, frames_dir, timestamps)
+      # Accepts bare timestamps or FusionPlanner candidates (which carry
+      # provenance through to the prompts and the final document).
+      def extract_at(video_path, frames_dir, moments)
         Dependencies.check!('ffmpeg')
-        frames = timestamps.sort.each_with_index.filter_map do |seconds, index|
+        frames = normalize_moments(moments).each_with_index.filter_map do |(seconds, provenance), index|
           target = File.join(frames_dir, "frame_#{format('%05d', index)}_#{format('%08.2f', seconds)}.jpg")
           run_ffmpeg(['-ss', seconds.to_s, '-i', video_path, '-frames:v', '1',
                       '-vf', "scale=#{width}:-2", '-q:v', JPEG_QUALITY, target])
-          Frame.new(path: target, seconds: seconds.to_f) if File.exist?(target)
+          Frame.new(path: target, seconds: seconds, provenance: provenance) if File.exist?(target)
         end
         write_index(frames, frames_dir)
         frames
+      end
+
+      # → [[seconds, provenance_or_nil], ...] sorted by time
+      def normalize_moments(moments)
+        moments.map do |moment|
+          if moment.respond_to?(:seconds)
+            [moment.seconds.to_f, moment.respond_to?(:provenance) ? moment.provenance : nil]
+          else
+            [moment.to_f, nil]
+          end
+        end.sort_by(&:first)
+      end
+
+      # Public so the pipeline can rewrite the index after dedup.
+      def write_index(frames, frames_dir)
+        index = frames.map do |frame|
+          { 'path' => frame.path, 'seconds' => frame.seconds, 'provenance' => frame.provenance }.compact
+        end
+        File.write(File.join(frames_dir, 'index.json'), JSON.pretty_generate(index))
       end
 
       # Pure: showinfo stderr → ordered pts_time floats. Unit tested.
@@ -126,11 +147,6 @@ module Mdai
           FileUtils.mv(path, target)
           Frame.new(path: target, seconds: seconds)
         end.sort_by(&:seconds)
-      end
-
-      def write_index(frames, frames_dir)
-        index = frames.map { |frame| { 'path' => frame.path, 'seconds' => frame.seconds } }
-        File.write(File.join(frames_dir, 'index.json'), JSON.pretty_generate(index))
       end
 
       def run_ffmpeg(args)
