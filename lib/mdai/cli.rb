@@ -109,7 +109,7 @@ module Mdai
         opts.on('--chunk-window N', Integer, 'Max seconds per timeline chunk (default: 600)') do |v|
           options[:chunk_window] = v
         end
-        opts.on('--prepare-only', 'Stop before agent calls; write prompts + chunk plan for review') do
+        opts.on('--prepare-only', 'Stop before the vision calls; write prompts + chunk plan for review') do
           options[:prepare_only] = true
         end
         opts.on('--workdir PATH', 'Workspace/cache dir (default: ~/.cache/mdai/<id>)') { |v| options[:workdir] = v }

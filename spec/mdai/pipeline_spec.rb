@@ -270,6 +270,24 @@ RSpec.describe Mdai::Pipeline do
         expect(doc).not_to include('## Warning')
       end
 
+      it 'resumes from completed chunks after a partial failure' do
+        flaky = Mdai::Agents::Fake.new
+        call = 0
+        allow(flaky).to receive(:complete) do |**_kwargs|
+          call += 1
+          raise Mdai::AgentError, 'transient' if call == 2
+
+          "FAKE #{call}"
+        end
+        expect { build_pipeline(options, flaky).run }.to raise_error(Mdai::AgentError)
+        expect(Dir.glob(File.join(workdir, 'summaries', 'chunk_*.md')).size).to eq(1)
+
+        # The completed chunk must survive: the next run may not sweep it.
+        second = Mdai::Agents::Fake.new
+        build_pipeline(options, second).run
+        expect(second.calls.size).to eq(2) # remaining chunk + synthesis, not 3
+      end
+
       it 're-resolves the transcript when the strategy changes, without --force' do
         build_pipeline.run
         build_pipeline(options.merge(transcript: 'embedded')).run

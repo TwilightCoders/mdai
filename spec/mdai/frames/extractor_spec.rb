@@ -119,20 +119,39 @@ RSpec.describe Mdai::Frames::Extractor do
 
       frames = extractor.extract_at('/tmp/video.mp4', frames_dir, [42.5, 7.0])
       expect(calls.size).to eq(2)
-      expect(calls.first[0..1]).to eq(['-ss', '7.0'])
+      expect(calls.first[0..1]).to eq(['-ss', '7.000'])
       expect(frames.map(&:seconds)).to eq([7.0, 42.5])
       expect(File).to exist(File.join(frames_dir, 'index.json'))
     end
 
-    it 'drops planned timestamps that yield no frame (seek past EOF)' do
+    # Real ffmpeg exits NONZERO on a seek at/past the last decodable frame
+    # ("Nothing was written into output file"), so the failure must be
+    # isolated per timestamp rather than aborting the run.
+    it 'skips an unreachable timestamp instead of aborting the whole run' do
       allow(Mdai::Dependencies).to receive(:check!)
       allow(extractor).to receive(:run_ffmpeg) do |args|
-        FileUtils.touch(args.last) unless args[1] == '500.0'
+        raise Mdai::CommandError.new(args.join(' '), 'Nothing was written into output file') if args[1] == '500.000'
+
+        FileUtils.touch(args.last)
         ''
       end
 
       frames = extractor.extract_at('/tmp/video.mp4', frames_dir, [10.0, 500.0])
       expect(frames.map(&:seconds)).to eq([10.0])
+    end
+
+    it 'formats seek times without scientific notation' do
+      allow(Mdai::Dependencies).to receive(:check!)
+      calls = []
+      allow(extractor).to receive(:run_ffmpeg) do |args|
+        calls << args
+        FileUtils.touch(args.last)
+        ''
+      end
+
+      extractor.extract_at('/tmp/video.mp4', frames_dir, [0.00001])
+      expect(calls.first[1]).to eq('0.000')
+      expect(calls.first[1]).not_to include('e')
     end
 
     it 'honors an explicit interval without a scene pass' do

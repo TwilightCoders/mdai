@@ -45,16 +45,30 @@ module Mdai
       # are dropped. → [Frame]; also writes frames/index.json.
       # Accepts bare timestamps or FusionPlanner candidates (which carry
       # provenance through to the prompts and the final document).
+      #
+      # A seek at or past the last decodable frame makes ffmpeg exit
+      # nonzero ("Nothing was written into output file"), so each seek is
+      # isolated: an unreachable moment is skipped, never fatal. One bad
+      # timestamp must not destroy a whole run's extraction.
       def extract_at(video_path, frames_dir, moments)
         Dependencies.check!('ffmpeg')
         frames = normalize_moments(moments).each_with_index.filter_map do |(seconds, provenance), index|
           target = File.join(frames_dir, "frame_#{format('%05d', index)}_#{format('%08.2f', seconds)}.jpg")
-          run_ffmpeg(['-ss', seconds.to_s, '-i', video_path, '-frames:v', '1',
-                      '-vf', "scale=#{width}:-2", '-q:v', JPEG_QUALITY, target])
-          Frame.new(path: target, seconds: seconds, provenance: provenance) if File.exist?(target)
+          seek_frame(video_path, target, seconds, provenance)
         end
         write_index(frames, frames_dir)
         frames
+      end
+
+      def seek_frame(video_path, target, seconds, provenance)
+        # format, not to_s: Float#to_s emits scientific notation for very
+        # small values (1.0e-05), which ffmpeg rejects.
+        run_ffmpeg(['-ss', format('%.3f', seconds), '-i', video_path, '-frames:v', '1',
+                    '-vf', "scale=#{width}:-2", '-q:v', JPEG_QUALITY, target])
+        Frame.new(path: target, seconds: seconds, provenance: provenance) if File.exist?(target)
+      rescue CommandError
+        UI.debug("no frame available at #{seconds}s; skipping")
+        nil
       end
 
       # → [[seconds, provenance_or_nil], ...] sorted by time

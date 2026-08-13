@@ -182,7 +182,14 @@ module Mdai
     # Pass 1 - cached because it is a pure function of the video.
     def delta_curve(meta)
       cached = File.join(workspace.frames_dir, 'delta_curve.json')
-      return Frames::DeltaCurve.from_json(JSON.parse(File.read(cached))) if !force? && File.exist?(cached)
+      if !force? && File.exist?(cached)
+        begin
+          return Frames::DeltaCurve.from_json(JSON.parse(File.read(cached)))
+        rescue JSON::ParserError
+          # Half-written by a killed run - rescan rather than crash.
+          UI.warn('Cached delta curve is unreadable; rescanning')
+        end
+      end
 
       UI.info('Scanning visual delta across the whole video')
       curve = Frames::DeltaCurve.scan(meta['video_path'])
@@ -263,7 +270,10 @@ module Mdai
         )
         File.write(prompt_path(chunk.index), prompt)
       end
-      UI.step("Prepared #{chunks.size} chunk(s); no agent calls made")
+      # Fusion needs one text-only planning call to produce the very plan
+      # this mode exists to review, so claiming "no agent calls" would be
+      # a lie. Only the expensive vision calls are skipped.
+      UI.step("Prepared #{chunks.size} chunk(s); no vision calls made")
       UI.info("Review prompts/ frames/ transcript.json chunks.json under #{workspace.dir} " \
               '(or run: mdai inspect <input>)')
       workspace.dir
@@ -283,9 +293,12 @@ module Mdai
       config = agent_stage_config(transcript_source)
       workspace.sweep_summaries! if force? || !workspace.stage_fresh?('describe', config)
 
-      summaries = concurrency > 1 ? describe_parallel(chunks) : describe_sequential(chunks)
+      # Recorded BEFORE the work, not after: the sweep has already run, so
+      # if a chunk fails the next run must see a matching config and skip
+      # the sweep - otherwise it deletes the summaries that did complete
+      # and the resume cache is dead exactly when it is needed.
       workspace.record_stage('describe', config)
-      summaries
+      concurrency > 1 ? describe_parallel(chunks) : describe_sequential(chunks)
     end
 
     def concurrency
