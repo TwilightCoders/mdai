@@ -268,14 +268,19 @@ module Mdai
         ['yt-dlp', Dependencies.available?('yt-dlp'), 'URL sources and their captions'],
         ['claude', Dependencies.available?('claude'), 'claude-cli agent (default)']
       ]
+      # Headless `claude -p` authenticates separately from an interactive
+      # session, so "the binary exists" is not the same as "it can run".
+      tools << ['CLAUDE_CODE_OAUTH_TOKEN', !ENV['CLAUDE_CODE_OAUTH_TOKEN'].to_s.empty?,
+                'headless claude auth (run: claude setup-token)']
       tools << ['ANTHROPIC_API_KEY', !ENV['ANTHROPIC_API_KEY'].to_s.empty?, 'anthropic agent']
       tools << ['transcriptor', !defined?(::Transcriptor).nil?, 'whisper transcript fallback (optional gem)']
 
       puts 'mdai dependency doctor:'
+      width = tools.map { |name, _, _| name.length }.max
       tools.each do |name, present, role|
         mark = present ? '+' : 'x'
         hint = !present && Dependencies::SUGGESTIONS[name] ? " -> #{Dependencies::SUGGESTIONS[name]}" : ''
-        puts "  [#{mark}] #{name.ljust(18)} #{role}#{hint}"
+        puts "  [#{mark}] #{name.ljust(width)}  #{role}#{hint}"
       end
     end
   end

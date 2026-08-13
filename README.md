@@ -23,6 +23,7 @@ gem install mdai
 | `ffmpeg` / `ffprobe` | frame extraction, subtitle probing (always) | `brew install ffmpeg` |
 | `yt-dlp` | URL sources and their captions | `brew install yt-dlp` |
 | `claude` CLI | the default `claude-cli` agent | https://claude.com/claude-code |
+| `CLAUDE_CODE_OAUTH_TOKEN` | headless `claude -p` auth | `claude setup-token` |
 | `ANTHROPIC_API_KEY` | the `anthropic` agent | https://console.anthropic.com |
 | [transcriptor](https://github.com/TwilightCoders/transcriptor) | whisper transcription fallback (optional) | path/git dependency |
 
