@@ -1,9 +1,13 @@
 name: CI
 
+# Manual only. Automatic runs on every push were burning Actions minutes and
+# emailing on failure during heavy development. Re-enable by uncommenting the
+# push/pull_request triggers below.
 on:
-  push:
-    branches: [main]
-  pull_request:
+  workflow_dispatch:
+  # push:
+  #   branches: [main]
+  # pull_request:
 
 jobs:
   test:

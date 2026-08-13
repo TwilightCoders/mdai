@@ -131,7 +131,12 @@ RSpec.describe Mdai::Pipeline do
         )
       end
 
-      before { allow(Mdai::Frames::DeltaCurve).to receive(:scan).and_return(delta) }
+      before do
+        allow(Mdai::Frames::DeltaCurve).to receive(:scan).and_return(delta)
+        # dedupe shells out to ffmpeg for the perceptual hash; these specs
+        # must stay offline and tool-free (CI runners have no ffmpeg).
+        allow(Mdai::Frames::Fingerprint).to receive(:dedupe) { |kept| kept }
+      end
 
       it 'fuses visual deltas with transcript cues by default' do
         planning_agent = Mdai::Agents::Fake.new(responses: [plan_json])
